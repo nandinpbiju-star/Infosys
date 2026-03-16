@@ -1,6 +1,4 @@
-const db = require('../config/db');
-
-const pollsRef = db.collection('polls');
+const supabase = require('../config/db');
 
 // POST /api/polls – Create a new poll
 exports.createPoll = async (req, res) => {
@@ -23,15 +21,39 @@ exports.createPoll = async (req, res) => {
             return res.status(400).json({ error: 'At least 2 non-empty options are required' });
         }
 
-        const pollData = {
-            question: question.trim(),
-            options: validOptions.map(text => ({ text, votes: 0 })),
-            createdAt: new Date().toISOString(),
-            isOpen: true
-        };
+        // Insert the poll
+        const { data: poll, error: pollError } = await supabase
+            .from('polls')
+            .insert({ question: question.trim() })
+            .select()
+            .single();
 
-        const docRef = await pollsRef.add(pollData);
-        res.status(201).json({ _id: docRef.id, ...pollData });
+        if (pollError) throw pollError;
+
+        // Insert the options
+        const optionRows = validOptions.map((text, index) => ({
+            poll_id: poll.id,
+            text,
+            votes: 0,
+            option_index: index,
+        }));
+
+        const { data: insertedOptions, error: optError } = await supabase
+            .from('poll_options')
+            .insert(optionRows)
+            .select();
+
+        if (optError) throw optError;
+
+        res.status(201).json({
+            _id: poll.id,
+            question: poll.question,
+            options: insertedOptions
+                .sort((a, b) => a.option_index - b.option_index)
+                .map(o => ({ text: o.text, votes: o.votes })),
+            createdAt: poll.created_at,
+            isOpen: poll.is_open,
+        });
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
@@ -40,9 +62,24 @@ exports.createPoll = async (req, res) => {
 // GET /api/polls – Get all polls
 exports.getAllPolls = async (req, res) => {
     try {
-        const snapshot = await pollsRef.orderBy('createdAt', 'desc').get();
-        const polls = snapshot.docs.map(doc => ({ _id: doc.id, ...doc.data() }));
-        res.json(polls);
+        const { data: polls, error } = await supabase
+            .from('polls')
+            .select('*, poll_options(*)')
+            .order('created_at', { ascending: false });
+
+        if (error) throw error;
+
+        const result = polls.map(poll => ({
+            _id: poll.id,
+            question: poll.question,
+            options: (poll.poll_options || [])
+                .sort((a, b) => a.option_index - b.option_index)
+                .map(o => ({ text: o.text, votes: o.votes })),
+            createdAt: poll.created_at,
+            isOpen: poll.is_open,
+        }));
+
+        res.json(result);
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
@@ -51,11 +88,25 @@ exports.getAllPolls = async (req, res) => {
 // GET /api/polls/:id – Get poll by ID
 exports.getPollById = async (req, res) => {
     try {
-        const doc = await pollsRef.doc(req.params.id).get();
-        if (!doc.exists) {
+        const { data: poll, error } = await supabase
+            .from('polls')
+            .select('*, poll_options(*)')
+            .eq('id', req.params.id)
+            .single();
+
+        if (error || !poll) {
             return res.status(404).json({ error: 'Poll not found' });
         }
-        res.json({ _id: doc.id, ...doc.data() });
+
+        res.json({
+            _id: poll.id,
+            question: poll.question,
+            options: (poll.poll_options || [])
+                .sort((a, b) => a.option_index - b.option_index)
+                .map(o => ({ text: o.text, votes: o.votes })),
+            createdAt: poll.created_at,
+            isOpen: poll.is_open,
+        });
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
@@ -64,18 +115,23 @@ exports.getPollById = async (req, res) => {
 // DELETE /api/polls/:id – Delete a poll
 exports.deletePoll = async (req, res) => {
     try {
-        const docRef = pollsRef.doc(req.params.id);
-        const doc = await docRef.get();
-        if (!doc.exists) {
+        const { data: poll, error: fetchErr } = await supabase
+            .from('polls')
+            .select('id')
+            .eq('id', req.params.id)
+            .single();
+
+        if (fetchErr || !poll) {
             return res.status(404).json({ error: 'Poll not found' });
         }
 
-        // Delete associated votes
-        const votesSnap = await db.collection('votes').where('pollId', '==', req.params.id).get();
-        const batch = db.batch();
-        votesSnap.docs.forEach(voteDoc => batch.delete(voteDoc.ref));
-        batch.delete(docRef);
-        await batch.commit();
+        // Delete the poll (CASCADE will remove options and votes)
+        const { error: delErr } = await supabase
+            .from('polls')
+            .delete()
+            .eq('id', req.params.id);
+
+        if (delErr) throw delErr;
 
         res.json({ message: 'Poll deleted successfully' });
     } catch (error) {

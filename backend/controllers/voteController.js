@@ -1,7 +1,4 @@
-const db = require('../config/db');
-
-const pollsRef = db.collection('polls');
-const votesRef = db.collection('votes');
+const supabase = require('../config/db');
 
 // POST /api/polls/:id/vote – Submit a vote
 exports.submitVote = async (req, res) => {
@@ -14,49 +11,75 @@ exports.submitVote = async (req, res) => {
         const finalVoterId = voterId || voterIP;
 
         // Validate poll exists
-        const pollDoc = await pollsRef.doc(id).get();
-        if (!pollDoc.exists) {
+        const { data: poll, error: pollErr } = await supabase
+            .from('polls')
+            .select('*, poll_options(*)')
+            .eq('id', id)
+            .single();
+
+        if (pollErr || !poll) {
             return res.status(404).json({ error: 'Poll not found' });
         }
 
-        const pollData = pollDoc.data();
-
-        if (pollData.isOpen === false) {
+        if (poll.is_open === false) {
             return res.status(403).json({ error: 'This poll has been closed by an admin' });
         }
 
+        const sortedOptions = (poll.poll_options || []).sort(
+            (a, b) => a.option_index - b.option_index
+        );
+
         // Validate option index
-        if (optionIndex === undefined || optionIndex < 0 || optionIndex >= pollData.options.length) {
+        if (optionIndex === undefined || optionIndex < 0 || optionIndex >= sortedOptions.length) {
             return res.status(400).json({ error: 'Invalid option selected' });
         }
 
-        // Check for duplicate vote (using composite document ID for IP, and querying for voterId)
+        // Check for duplicate vote (by IP or fingerprint)
         const voteByIpId = `${id}_${voterIP.replace(/[/.]/g, '_')}`;
         const voteByFingerprintId = `${id}_${finalVoterId.replace(/[/.]/g, '_')}`;
 
-        const [ipVote, fpVote] = await Promise.all([
-            votesRef.doc(voteByIpId).get(),
-            votesRef.doc(voteByFingerprintId).get()
-        ]);
+        const { data: existingVotes } = await supabase
+            .from('votes')
+            .select('id')
+            .in('id', [voteByIpId, voteByFingerprintId]);
 
-        if (ipVote.exists || fpVote.exists) {
+        if (existingVotes && existingVotes.length > 0) {
             return res.status(403).json({ error: 'You have already voted on this poll' });
         }
 
-        // Record the vote (save by fingerprint ID usually, but also track IP)
-        await votesRef.doc(voteByFingerprintId).set({
-            pollId: id,
-            optionIndex,
-            voterIP,
-            voterId: finalVoterId,
-            votedAt: new Date().toISOString()
+        // Record the vote
+        const { error: voteErr } = await supabase.from('votes').insert({
+            id: voteByFingerprintId,
+            poll_id: id,
+            option_index: optionIndex,
+            voter_ip: voterIP,
+            voter_id: finalVoterId,
         });
 
-        // Increment vote count on the poll option
-        pollData.options[optionIndex].votes += 1;
-        await pollsRef.doc(id).update({ options: pollData.options });
+        if (voteErr) throw voteErr;
 
-        res.json({ message: 'Vote submitted successfully', poll: { _id: id, ...pollData } });
+        // Increment vote count on the poll option
+        const targetOption = sortedOptions[optionIndex];
+        const { error: updateErr } = await supabase
+            .from('poll_options')
+            .update({ votes: targetOption.votes + 1 })
+            .eq('id', targetOption.id);
+
+        if (updateErr) throw updateErr;
+
+        // Return updated poll data
+        targetOption.votes += 1;
+
+        res.json({
+            message: 'Vote submitted successfully',
+            poll: {
+                _id: id,
+                question: poll.question,
+                options: sortedOptions.map(o => ({ text: o.text, votes: o.votes })),
+                createdAt: poll.created_at,
+                isOpen: poll.is_open,
+            },
+        });
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
@@ -65,24 +88,32 @@ exports.submitVote = async (req, res) => {
 // GET /api/polls/:id/results – Get poll results
 exports.getResults = async (req, res) => {
     try {
-        const doc = await pollsRef.doc(req.params.id).get();
-        if (!doc.exists) {
+        const { data: poll, error } = await supabase
+            .from('polls')
+            .select('*, poll_options(*)')
+            .eq('id', req.params.id)
+            .single();
+
+        if (error || !poll) {
             return res.status(404).json({ error: 'Poll not found' });
         }
 
-        const pollData = doc.data();
-        const totalVotes = pollData.options.reduce((sum, opt) => sum + opt.votes, 0);
+        const sortedOptions = (poll.poll_options || []).sort(
+            (a, b) => a.option_index - b.option_index
+        );
+
+        const totalVotes = sortedOptions.reduce((sum, opt) => sum + opt.votes, 0);
 
         const results = {
-            _id: doc.id,
-            question: pollData.question,
+            _id: poll.id,
+            question: poll.question,
             totalVotes,
-            options: pollData.options.map(opt => ({
+            options: sortedOptions.map(opt => ({
                 text: opt.text,
                 votes: opt.votes,
-                percentage: totalVotes > 0 ? Math.round((opt.votes / totalVotes) * 100) : 0
+                percentage: totalVotes > 0 ? Math.round((opt.votes / totalVotes) * 100) : 0,
             })),
-            createdAt: pollData.createdAt
+            createdAt: poll.created_at,
         };
 
         res.json(results);

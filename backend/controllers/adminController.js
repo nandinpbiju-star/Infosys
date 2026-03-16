@@ -1,5 +1,5 @@
 const jwt = require('jsonwebtoken');
-const db = require('../config/db');
+const supabase = require('../config/db');
 
 // In a real app, this should be an environment variable.
 const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_admin_key_2026';
@@ -41,18 +41,24 @@ exports.verifyAdmin = (req, res, next) => {
 // PATCH /api/admin/polls/:id/status
 exports.togglePollStatus = async (req, res) => {
     try {
-        const docRef = db.collection('polls').doc(req.params.id);
-        const doc = await docRef.get();
+        const { data: poll, error: fetchErr } = await supabase
+            .from('polls')
+            .select('id, is_open')
+            .eq('id', req.params.id)
+            .single();
 
-        if (!doc.exists) {
+        if (fetchErr || !poll) {
             return res.status(404).json({ error: 'Poll not found' });
         }
 
-        const currentStatus = doc.data().isOpen;
-        // If field doesn't exist, it defaults to true conceptually, so toggling makes it false.
-        const newStatus = currentStatus === undefined ? false : !currentStatus;
+        const newStatus = poll.is_open === undefined ? false : !poll.is_open;
 
-        await docRef.update({ isOpen: newStatus });
+        const { error: updateErr } = await supabase
+            .from('polls')
+            .update({ is_open: newStatus })
+            .eq('id', req.params.id);
+
+        if (updateErr) throw updateErr;
 
         res.json({ message: `Poll is now ${newStatus ? 'Open' : 'Closed'}`, isOpen: newStatus });
     } catch (error) {
@@ -63,19 +69,23 @@ exports.togglePollStatus = async (req, res) => {
 // DELETE /api/admin/polls/:id
 exports.deletePoll = async (req, res) => {
     try {
-        const docRef = db.collection('polls').doc(req.params.id);
-        const doc = await docRef.get();
+        const { data: poll, error: fetchErr } = await supabase
+            .from('polls')
+            .select('id')
+            .eq('id', req.params.id)
+            .single();
 
-        if (!doc.exists) {
+        if (fetchErr || !poll) {
             return res.status(404).json({ error: 'Poll not found' });
         }
 
-        // Delete associated votes
-        const votesSnap = await db.collection('votes').where('pollId', '==', req.params.id).get();
-        const batch = db.batch();
-        votesSnap.docs.forEach(voteDoc => batch.delete(voteDoc.ref));
-        batch.delete(docRef);
-        await batch.commit();
+        // Delete the poll (CASCADE handles options + votes)
+        const { error: delErr } = await supabase
+            .from('polls')
+            .delete()
+            .eq('id', req.params.id);
+
+        if (delErr) throw delErr;
 
         res.json({ message: 'Poll deleted successfully' });
     } catch (error) {

@@ -1,56 +1,19 @@
-const admin = require('firebase-admin');
-const path = require('path');
-const fs = require('fs');
+const { createClient } = require('@supabase/supabase-js');
+require('dotenv').config();
 
-let db;
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-// 1. Try to load from Environment Variables (Vercel method)
-if (process.env.FIREBASE_PROJECT_ID && process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY) {
-  try {
-    admin.initializeApp({
-      credential: admin.credential.cert({
-        projectId: process.env.FIREBASE_PROJECT_ID,
-        clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-        // Replace stringified newline literal with actual newline
-        privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n')
-      })
-    });
-    db = admin.firestore();
-    console.log('✅ Firebase connected via Environment Variables (Vercel)');
-  } catch (err) {
-    console.error('❌ Failed to connect to Firebase via Environment Variables:', err);
+if (!supabaseUrl || !supabaseKey) {
+    console.error('❌ Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variables.');
+    console.error('   Create a .env file in the backend/ directory with:');
+    console.error('   SUPABASE_URL=https://your-project.supabase.co');
+    console.error('   SUPABASE_SERVICE_ROLE_KEY=your_service_role_key');
     process.exit(1);
-  }
-}
-// 2. Fallback to Local JSON (Localhost method)
-else {
-  const serviceAccountPath = path.resolve(
-    __dirname,
-    '..',
-    process.env.FIREBASE_SERVICE_ACCOUNT || './config/serviceAccountKey.json'
-  );
-
-  try {
-    const raw = fs.readFileSync(serviceAccountPath, 'utf-8');
-    const serviceAccount = JSON.parse(raw);
-
-    if (serviceAccount.private_key) {
-      serviceAccount.private_key = serviceAccount.private_key
-        .replace(/\\n/g, '\n')
-        .replace(/\r/g, '');
-    }
-
-    admin.initializeApp({
-      credential: admin.credential.cert(serviceAccount)
-    });
-
-    db = admin.firestore();
-    console.log('✅ Firebase Firestore connected via Local JSON');
-    console.log(`   Project: ${serviceAccount.project_id}`);
-  } catch (err) {
-    console.error('❌ Firebase service account key not found at:', serviceAccountPath);
-    process.exit(1);
-  }
 }
 
-module.exports = db;
+const supabase = createClient(supabaseUrl, supabaseKey);
+console.log('✅ Supabase client initialized');
+console.log(`   Project: ${supabaseUrl}`);
+
+module.exports = supabase;
