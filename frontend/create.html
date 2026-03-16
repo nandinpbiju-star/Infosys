@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Create a new poll on Simple Poll.">
+    <title>Create Poll – Simple Poll</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <nav class="navbar">
+        <a href="/" class="nav-logo">
+            <span class="logo-icon">📊</span> Simple Poll
+        </a>
+        <div class="nav-links">
+            <a href="/" class="nav-link">Home</a>
+            <a href="/create" class="nav-link active btn-create">+ Create Poll</a>
+        </div>
+    </nav>
+
+    <main class="container">
+        <section class="form-section">
+            <div class="form-header">
+                <h1>Create a New Poll</h1>
+                <p>Ask anything and share the link to get instant feedback.</p>
+            </div>
+
+            <form id="createPollForm" class="poll-form">
+                <div class="form-group">
+                    <label for="question">Your Question</label>
+                    <input type="text" id="question" placeholder="e.g. What's your favourite programming language?"
+                        maxlength="500" required>
+                    <span class="char-count"><span id="charCount">0</span>/500</span>
+                </div>
+
+                <div class="form-group">
+                    <label>Options <span class="label-hint">(min 2)</span></label>
+                    <div id="optionsContainer">
+                        <div class="option-row">
+                            <input type="text" class="option-input" placeholder="Option 1" required>
+                            <button type="button" class="btn-remove-option" onclick="removeOption(this)" title="Remove"
+                                disabled>✕</button>
+                        </div>
+                        <div class="option-row">
+                            <input type="text" class="option-input" placeholder="Option 2" required>
+                            <button type="button" class="btn-remove-option" onclick="removeOption(this)" title="Remove"
+                                disabled>✕</button>
+                        </div>
+                    </div>
+                    <button type="button" id="addOptionBtn" class="btn btn-secondary btn-add" onclick="addOption()">
+                        + Add Option
+                    </button>
+                </div>
+
+                <div id="formError" class="form-error" style="display:none;"></div>
+
+                <button type="submit" class="btn btn-primary btn-lg btn-submit">
+                    <span id="submitText">Create Poll</span>
+                    <span id="submitSpinner" class="spinner-sm" style="display:none;"></span>
+                </button>
+            </form>
+        </section>
+    </main>
+
+    <footer class="footer">
+        <p>&copy; 2026 Simple Poll · Built with ❤️</p>
+    </footer>
+
+    <script src="app.js"></script>
+    <script>
+        let optionCount = 2;
+        const MAX_OPTIONS = 10;
+
+        // Character counter
+        document.getElementById('question').addEventListener('input', function () {
+            document.getElementById('charCount').textContent = this.value.length;
+        });
+
+        function addOption() {
+            if (optionCount >= MAX_OPTIONS) return;
+            optionCount++;
+            const container = document.getElementById('optionsContainer');
+            const row = document.createElement('div');
+            row.className = 'option-row option-enter';
+            row.innerHTML = `
+        <input type="text" class="option-input" placeholder="Option ${optionCount}" required>
+        <button type="button" class="btn-remove-option" onclick="removeOption(this)" title="Remove">✕</button>
+      `;
+            container.appendChild(row);
+            row.querySelector('input').focus();
+            updateRemoveButtons();
+            if (optionCount >= MAX_OPTIONS) {
+                document.getElementById('addOptionBtn').disabled = true;
+            }
+        }
+
+        function removeOption(btn) {
+            const row = btn.parentElement;
+            row.classList.add('option-exit');
+            setTimeout(() => {
+                row.remove();
+                optionCount--;
+                updateRemoveButtons();
+                reNumberOptions();
+                document.getElementById('addOptionBtn').disabled = false;
+            }, 200);
+        }
+
+        function updateRemoveButtons() {
+            const btns = document.querySelectorAll('.btn-remove-option');
+            btns.forEach(b => b.disabled = btns.length <= 2);
+        }
+
+        function reNumberOptions() {
+            const inputs = document.querySelectorAll('.option-input');
+            inputs.forEach((inp, i) => inp.placeholder = `Option ${i + 1}`);
+        }
+
+        document.getElementById('createPollForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const errEl = document.getElementById('formError');
+            errEl.style.display = 'none';
+
+            const question = document.getElementById('question').value.trim();
+            const optionInputs = document.querySelectorAll('.option-input');
+            const options = Array.from(optionInputs).map(i => i.value.trim()).filter(v => v);
+
+            if (!question) {
+                showError('Please enter a question.');
+                return;
+            }
+            if (options.length < 2) {
+                showError('Please provide at least 2 options.');
+                return;
+            }
+
+            // Show loading
+            document.getElementById('submitText').textContent = 'Creating...';
+            document.getElementById('submitSpinner').style.display = 'inline-block';
+
+            try {
+                const res = await fetch('/api/polls', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ question, options })
+                });
+                const data = await res.json();
+
+                if (!res.ok) {
+                    showError(data.error || 'Something went wrong');
+                    return;
+                }
+
+                // Redirect to vote page
+                window.location.href = `/vote?id=${data._id}`;
+            } catch (err) {
+                showError('Could not create poll. Is the server running?');
+            } finally {
+                document.getElementById('submitText').textContent = 'Create Poll';
+                document.getElementById('submitSpinner').style.display = 'none';
+            }
+        });
+
+        function showError(msg) {
+            const errEl = document.getElementById('formError');
+            errEl.textContent = msg;
+            errEl.style.display = 'block';
+        }
+    </script>
+</body>
+
+</html>

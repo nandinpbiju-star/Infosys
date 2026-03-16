@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Admin Dashboard">
+    <title>Admin – Simple Poll</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <nav class="navbar">
+        <a href="/" class="nav-logo">
+            <span class="logo-icon">📊</span> Simple Poll Admin
+        </a>
+        <div class="nav-links">
+            <button id="logoutBtn" class="logout-btn" style="display:none;" onclick="logout()">Logout</button>
+            <a href="/" class="nav-link">Back to Home</a>
+        </div>
+    </nav>
+
+    <main class="container admin-container">
+        <!-- Login Form -->
+        <div id="loginSection" class="login-card">
+            <div class="form-header">
+                <h2>Admin Login</h2>
+            </div>
+            <form id="loginForm" class="poll-form">
+                <div class="form-group">
+                    <label for="username">Username</label>
+                    <input type="text" id="username" required>
+                </div>
+                <div class="form-group">
+                    <label for="password">Password</label>
+                    <input type="password" id="password" required class="share-input"
+                        style="font-size: 1rem!important;">
+                </div>
+                <div id="loginError" class="form-error" style="display:none;"></div>
+                <button type="submit" class="btn btn-primary btn-lg" id="loginBtn">Login</button>
+            </form>
+        </div>
+
+        <!-- Admin Dashboard -->
+        <div id="dashboardSection" style="display:none;">
+            <div class="admin-header">
+                <h2>All Polls</h2>
+            </div>
+
+            <div style="overflow-x: auto;">
+                <table class="admin-table">
+                    <thead>
+                        <tr>
+                            <th>Question</th>
+                            <th>Status</th>
+                            <th>Date</th>
+                            <th>Votes</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="pollsTableBody">
+                        <tr>
+                            <td colspan="5" style="text-align: center;">Loading polls...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        const token = localStorage.getItem('adminToken');
+
+        document.addEventListener('DOMContentLoaded', () => {
+            if (token) {
+                showDashboard();
+            } else {
+                showLogin();
+            }
+        });
+
+        document.getElementById('loginForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const username = document.getElementById('username').value;
+            const password = document.getElementById('password').value;
+            const errEl = document.getElementById('loginError');
+            const btn = document.getElementById('loginBtn');
+
+            errEl.style.display = 'none';
+            btn.textContent = 'Logging in...';
+            btn.disabled = true;
+
+            try {
+                const res = await fetch('/api/admin/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, password })
+                });
+
+                const data = await res.json();
+
+                if (!res.ok) {
+                    throw new Error(data.error || 'Login failed');
+                }
+
+                localStorage.setItem('adminToken', data.token);
+                window.location.reload();
+            } catch (err) {
+                errEl.textContent = err.message;
+                errEl.style.display = 'block';
+                btn.textContent = 'Login';
+                btn.disabled = false;
+            }
+        });
+
+        function logout() {
+            localStorage.removeItem('adminToken');
+            window.location.reload();
+        }
+
+        function showLogin() {
+            document.getElementById('loginSection').style.display = 'block';
+            document.getElementById('dashboardSection').style.display = 'none';
+            document.getElementById('logoutBtn').style.display = 'none';
+        }
+
+        function showDashboard() {
+            document.getElementById('loginSection').style.display = 'none';
+            document.getElementById('dashboardSection').style.display = 'block';
+            document.getElementById('logoutBtn').style.display = 'inline-block';
+            loadPolls();
+        }
+
+        async function loadPolls() {
+            try {
+                const res = await fetch('/api/polls');
+                const polls = await res.json();
+                const tbody = document.getElementById('pollsTableBody');
+
+                if (polls.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;">No polls found.</td></tr>';
+                    return;
+                }
+
+                tbody.innerHTML = polls.map(poll => {
+                    const isOpen = poll.isOpen !== false;
+                    const statusBadge = isOpen ?
+                        '<span class="badge badge-open">Open</span>' :
+                        '<span class="badge badge-closed">Closed</span>';
+
+                    const totalVotes = poll.options.reduce((sum, opt) => sum + opt.votes, 0);
+                    const date = new Date(poll.createdAt).toLocaleDateString();
+
+                    return `
+                        <tr>
+                            <td><a href="/vote?id=${poll._id}" target="_blank">${escapeHtml(poll.question)}</a></td>
+                            <td>${statusBadge}</td>
+                            <td>${date}</td>
+                            <td>${totalVotes}</td>
+                            <td>
+                                <div class="admin-actions">
+                                    <button class="btn btn-sm ${isOpen ? 'btn-warning' : 'btn-secondary'}" onclick="toggleStatus('${poll._id}')">
+                                        ${isOpen ? 'Close' : 'Open'}
+                                    </button>
+                                    <button class="btn btn-sm btn-danger" onclick="deletePoll('${poll._id}')">Delete</button>
+                                </div>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+            } catch (error) {
+                console.error('Error loading polls:', error);
+            }
+        }
+
+        async function toggleStatus(id) {
+            try {
+                const res = await fetch(`/api/admin/polls/${id}/status`, {
+                    method: 'PATCH',
+                    headers: { 'Authorization': `Bearer ${localStorage.getItem('adminToken')}` }
+                });
+
+                if (res.status === 401 || res.status === 403) {
+                    alert('Session expired. Please log in again.');
+                    logout();
+                    return;
+                }
+
+                if (res.ok) {
+                    loadPolls();
+                } else {
+                    const data = await res.json();
+                    alert('Error: ' + data.error);
+                }
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        async function deletePoll(id) {
+            if (!confirm('Are you sure you want to delete this poll? This action cannot be undone.')) return;
+
+            try {
+                const res = await fetch(`/api/admin/polls/${id}`, {
+                    method: 'DELETE',
+                    headers: { 'Authorization': `Bearer ${localStorage.getItem('adminToken')}` }
+                });
+
+                if (res.status === 401 || res.status === 403) {
+                    alert('Session expired. Please log in again.');
+                    logout();
+                    return;
+                }
+
+                if (res.ok) {
+                    loadPolls();
+                } else {
+                    const data = await res.json();
+                    alert('Error: ' + data.error);
+                }
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+    </script>
+</body>
+
+</html>

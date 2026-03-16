@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Vote on a poll and see real-time results.">
+    <title>Vote – Simple Poll</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <nav class="navbar">
+        <a href="/" class="nav-logo">
+            <span class="logo-icon">📊</span> Simple Poll
+        </a>
+        <div class="nav-links">
+            <a href="/" class="nav-link">Home</a>
+            <a href="/create" class="nav-link btn-create">+ Create Poll</a>
+        </div>
+    </nav>
+
+    <main class="container">
+        <!-- Loading -->
+        <div id="loadingState" class="loading-spinner">
+            <div class="spinner"></div>
+            <p>Loading poll...</p>
+        </div>
+
+        <!-- Error -->
+        <div id="errorState" class="empty-state" style="display:none;">
+            <div class="empty-icon">😕</div>
+            <h3 id="errorTitle">Poll not found</h3>
+            <p id="errorMsg">This poll may have been deleted or the link is invalid.</p>
+            <a href="/" class="btn btn-primary">Back to Home</a>
+        </div>
+
+        <!-- Vote Section -->
+        <section id="voteSection" class="vote-section" style="display:none;">
+            <div class="vote-card">
+                <div class="vote-card-badge">🗳️ Live Poll</div>
+                <h1 id="pollQuestion" class="vote-question"></h1>
+                <form id="voteForm">
+                    <div id="voteOptions" class="vote-options"></div>
+                    <div id="voteError" class="form-error" style="display:none;"></div>
+                    <button type="submit" class="btn btn-primary btn-lg btn-submit" id="voteBtn">
+                        <span id="voteBtnText">Submit Vote</span>
+                        <span id="voteBtnSpinner" class="spinner-sm" style="display:none;"></span>
+                    </button>
+                </form>
+            </div>
+
+            <!-- Share link -->
+            <div class="share-bar">
+                <span>Share this poll:</span>
+                <input type="text" id="shareLink" readonly class="share-input">
+                <button class="btn btn-secondary btn-copy" onclick="copyLink()">Copy</button>
+            </div>
+        </section>
+
+        <!-- Results Section -->
+        <section id="resultsSection" class="results-section" style="display:none;">
+            <div class="results-card">
+                <div class="results-header">
+                    <h2>Results</h2>
+                    <div class="live-indicator">
+                        <span class="live-dot"></span> Live
+                    </div>
+                </div>
+                <p class="results-total">Total votes: <strong id="totalVotes">0</strong></p>
+                <div id="resultsContainer" class="results-bars"></div>
+            </div>
+
+            <div class="results-actions">
+                <a href="/" class="btn btn-secondary">← All Polls</a>
+                <a href="/create" class="btn btn-primary">Create New Poll</a>
+            </div>
+        </section>
+    </main>
+
+    <footer class="footer">
+        <p>&copy; 2026 Simple Poll · Built with ❤️</p>
+    </footer>
+
+    <script src="app.js"></script>
+    <script>
+        let pollId = null;
+        let hasVoted = false;
+        let refreshInterval = null;
+
+        document.addEventListener('DOMContentLoaded', init);
+
+        async function init() {
+            const params = new URLSearchParams(window.location.search);
+            pollId = params.get('id');
+
+            if (!pollId) {
+                showError('No poll ID', 'Please provide a valid poll link.');
+                return;
+            }
+
+            // Fingerprinting: generate a voterId if not exists
+            let voterId = localStorage.getItem('voterId');
+            if (!voterId) {
+                voterId = 'voter_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
+                localStorage.setItem('voterId', voterId);
+            }
+
+            // Set share link
+            document.getElementById('shareLink').value = window.location.href;
+
+            // Check if already voted (localStorage)
+            if (localStorage.getItem(`voted_${pollId}`)) {
+                hasVoted = true;
+            }
+
+            await loadPoll();
+        }
+
+        async function loadPoll() {
+            try {
+                const res = await fetch(`/api/polls/${pollId}`);
+                if (!res.ok) {
+                    showError('Poll not found', 'This poll may have been deleted.');
+                    return;
+                }
+                const poll = await res.json();
+                renderPoll(poll);
+            } catch (err) {
+                showError('Connection error', 'Could not reach the server.');
+            }
+        }
+
+        function renderPoll(poll) {
+            document.getElementById('loadingState').style.display = 'none';
+            document.getElementById('voteSection').style.display = 'block';
+            document.getElementById('pollQuestion').textContent = poll.question;
+
+            if (poll.isOpen === false) {
+                hasVoted = true; // prevent local re-voting logic
+                showResults(true);
+                return;
+            }
+
+            if (hasVoted) {
+                showResults(false);
+                return;
+            }
+
+            const container = document.getElementById('voteOptions');
+            container.innerHTML = poll.options.map((opt, i) => `
+        <label class="vote-option" for="opt_${i}">
+          <input type="radio" name="option" id="opt_${i}" value="${i}">
+          <span class="radio-custom"></span>
+          <span class="option-text">${escapeHtml(opt.text)}</span>
+        </label>
+      `).join('');
+        }
+
+        document.getElementById('voteForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const errEl = document.getElementById('voteError');
+            errEl.style.display = 'none';
+
+            const selected = document.querySelector('input[name="option"]:checked');
+            if (!selected) {
+                errEl.textContent = 'Please select an option.';
+                errEl.style.display = 'block';
+                return;
+            }
+
+            document.getElementById('voteBtnText').textContent = 'Submitting...';
+            document.getElementById('voteBtnSpinner').style.display = 'inline-block';
+            document.getElementById('voteBtn').disabled = true;
+
+            try {
+                const voterId = localStorage.getItem('voterId');
+                const res = await fetch(`/api/polls/${pollId}/vote`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        optionIndex: parseInt(selected.value),
+                        voterId: voterId
+                    })
+                });
+                const data = await res.json();
+
+                if (!res.ok) {
+                    if (res.status === 403) {
+                        // Already voted
+                        localStorage.setItem(`voted_${pollId}`, 'true');
+                        hasVoted = true;
+                        showResults(false);
+                        return;
+                    }
+                    errEl.textContent = data.error || 'Something went wrong.';
+                    errEl.style.display = 'block';
+                    return;
+                }
+
+                localStorage.setItem(`voted_${pollId}`, 'true');
+                hasVoted = true;
+                showResults(false);
+            } catch (err) {
+                errEl.textContent = 'Could not submit vote.';
+                errEl.style.display = 'block';
+            } finally {
+                document.getElementById('voteBtnText').textContent = 'Submit Vote';
+                document.getElementById('voteBtnSpinner').style.display = 'none';
+                document.getElementById('voteBtn').disabled = false;
+            }
+        });
+
+        function showResults(isClosed = false) {
+            document.getElementById('voteForm').style.display = 'none';
+            document.getElementById('resultsSection').style.display = 'block';
+
+            const badge = document.getElementById('voteSection').querySelector('.vote-card-badge');
+            if (isClosed) {
+                badge.innerHTML = '🔒 Closed Poll';
+                badge.style.background = 'rgba(255, 107, 107, 0.15)';
+                badge.style.color = 'var(--danger)';
+            } else {
+                badge.textContent = '✅ You voted!';
+            }
+
+            fetchResults();
+            // Auto-refresh every 3 seconds
+            if (!refreshInterval) {
+                refreshInterval = setInterval(fetchResults, 3000);
+            }
+        }
+
+        async function fetchResults() {
+            try {
+                const res = await fetch(`/api/polls/${pollId}/results`);
+                const data = await res.json();
+                renderResults(data);
+            } catch (err) {
+                console.error('Error fetching results:', err);
+            }
+        }
+
+        function renderResults(data) {
+            document.getElementById('totalVotes').textContent = data.totalVotes;
+            const container = document.getElementById('resultsContainer');
+
+            // Determine winner for highlighting
+            const maxVotes = Math.max(...data.options.map(o => o.votes));
+
+            container.innerHTML = data.options.map(opt => {
+                const isLeading = opt.votes === maxVotes && maxVotes > 0;
+                return `
+          <div class="result-row ${isLeading ? 'leading' : ''}">
+            <div class="result-info">
+              <span class="result-text">${escapeHtml(opt.text)}</span>
+              <span class="result-stats">${opt.votes} vote${opt.votes !== 1 ? 's' : ''} · ${opt.percentage}%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill ${isLeading ? 'fill-leading' : ''}" style="width: ${opt.percentage}%;"></div>
+            </div>
+          </div>
+        `;
+            }).join('');
+        }
+
+        function showError(title, msg) {
+            document.getElementById('loadingState').style.display = 'none';
+            document.getElementById('errorState').style.display = 'flex';
+            document.getElementById('errorTitle').textContent = title;
+            document.getElementById('errorMsg').textContent = msg;
+        }
+
+        function copyLink() {
+            const input = document.getElementById('shareLink');
+            input.select();
+            navigator.clipboard.writeText(input.value);
+            const btn = document.querySelector('.btn-copy');
+            btn.textContent = 'Copied!';
+            setTimeout(() => btn.textContent = 'Copy', 2000);
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+    </script>
+</body>
+
+</html>
